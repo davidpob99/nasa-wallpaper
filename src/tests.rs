@@ -474,3 +474,16 @@ fn get_nasa_image_fails_when_server_is_unreachable() {
     );
     assert!(result.is_err());
 }
+
+// --- LICENSE_TEXT ----------------------------------------------------
+
+#[test]
+fn license_text_matches_source_header() {
+    let header = include_str!("main.rs")
+        .strip_prefix("/*")
+        .and_then(|source| source.split_once("*/"))
+        .map(|(header, _)| header)
+        .expect("main.rs starts with the licence header");
+    // Compare by lines so that the checkout's line endings do not matter.
+    assert!(LICENSE_TEXT.lines().eq(header.lines()));
+}
