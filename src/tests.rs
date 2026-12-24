@@ -503,3 +503,43 @@ fn license_text_matches_source_header() {
     // Compare by lines so that the checkout's line endings do not matter.
     assert!(LICENSE_TEXT.lines().eq(header.lines()));
 }
+
+#[test]
+fn normalize_args_converts_legacy_flags() {
+    for (flag, subcommand) in [
+        ("-a", "apod"),
+        ("--apod", "apod"),
+        ("-n", "nasa_image"),
+        ("--nasa_image", "nasa_image"),
+        ("-u", "unsplash"),
+        ("--unsplash", "unsplash"),
+        ("--license", "license"),
+    ] {
+        let args = normalize_args(vec!["nasa-wallpaper".into(), flag.into()]);
+        let matches = cli().try_get_matches_from(args).unwrap();
+        assert_eq!(matches.subcommand_name(), Some(subcommand), "{flag}");
+    }
+}
+
+#[test]
+fn normalize_args_keeps_options_after_legacy_flag() {
+    let args = normalize_args(
+        ["nasa-wallpaper", "--nasa_image", "-q", "--apod"]
+            .iter()
+            .map(OsString::from)
+            .collect(),
+    );
+    assert_eq!(args, ["nasa-wallpaper", "nasa_image", "-q", "--apod"]);
+}
+
+#[test]
+fn normalize_args_leaves_other_arguments_unchanged() {
+    for args in [
+        vec!["nasa-wallpaper"],
+        vec!["nasa-wallpaper", "--version"],
+        vec!["nasa-wallpaper", "apod", "--low"],
+    ] {
+        let input = args.iter().map(OsString::from).collect();
+        assert_eq!(normalize_args(input), args);
+    }
+}

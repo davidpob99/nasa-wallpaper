@@ -33,7 +33,7 @@ use clap::{Arg, Command};
 use colored::*;
 use rand::RngExt;
 use std::error::Error;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fmt;
 use std::process;
 
@@ -549,19 +549,18 @@ fn cli() -> Command {
 
 /// Normalizes arguments for backwards-compatible shorthand flags.
 ///
-/// Converts legacy forms like `nasa-wallpaper -a ...` into
-/// `nasa-wallpaper apod ...` and similarly `-n` to `nasa_image`.
+/// Before v2.1.2 every subcommand could also be written as a flag, e.g.
+/// `nasa-wallpaper -a ...` or `nasa-wallpaper --apod ...` for
+/// `nasa-wallpaper apod ...`. Only the first argument is converted.
 fn normalize_args(mut args: Vec<OsString>) -> Vec<OsString> {
-    // Backwards-compatible shorthand flags:
-    // `nasa-wallpaper -a ...` => `nasa-wallpaper apod ...`
-    // `nasa-wallpaper -n ...` => `nasa-wallpaper nasa_image ...`
-    if args.len() >= 2 {
-        if args[1] == OsStr::new("-a") {
-            args[1] = OsString::from("apod");
-        } else if args[1] == OsStr::new("-n") {
-            args[1] = OsString::from("nasa_image");
-        }
-    }
+    let subcommand = match args.get(1).and_then(|arg| arg.to_str()) {
+        Some("-a" | "--apod") => "apod",
+        Some("-n" | "--nasa_image") => "nasa_image",
+        Some("-u" | "--unsplash") => "unsplash",
+        Some("--license") => "license",
+        _ => return args,
+    };
+    args[1] = OsString::from(subcommand);
     args
 }
 
