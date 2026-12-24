@@ -1,0 +1,67 @@
+name: Publish
+
+# Runs when a maintainer publishes the draft release created by ci.yml. The AUR
+# package downloads the release binaries, which are not public while it is a draft.
+on:
+  release:
+    types: [published]
+
+permissions:
+  contents: read
+
+env:
+  TAG: ${{ github.event.release.tag_name }}
+
+jobs:
+  verify:
+    name: Verify version
+    if: ${{ !github.event.release.prerelease }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check that the tag matches the version in the code
+        run: |
+          cargo_version=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml)
+          code_version=$(sed -n 's/^const VERSION: &str = "\(.*\)";$/\1/p' src/main.rs)
+          echo "Tag: $TAG, Cargo.toml: $cargo_version, src/main.rs: $code_version"
+          if [ "$TAG" != "v$cargo_version" ] || [ "$TAG" != "v$code_version" ]; then
+            echo "::error::The tag does not match the version in Cargo.toml and src/main.rs"
+            exit 1
+          fi
+
+  crates-io:
+    name: Publish to crates.io
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Publish
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: cargo publish --locked
+
+  aur:
+    name: Publish to AUR
+    needs: verify
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Set the package version
+        run: |
+          sed -i -e "s/^pkgver=.*/pkgver=${TAG#v}/" -e "s/^pkgrel=.*/pkgrel=1/" aur/PKGBUILD
+          cat aur/PKGBUILD
+      - name: Publish
+        uses: KSXGitHub/github-actions-deploy-aur@084b0d9b15415bf9cdb65d44dad1efe37a354050 # v4.2.0
+        with:
+          pkgname: nasa-wallpaper
+          pkgbuild: aur/PKGBUILD
+          updpkgsums: true
+          test: true # Builds the package before uploading it
+          commit_username: ${{ secrets.AUR_USERNAME }}
+          commit_email: ${{ secrets.AUR_EMAIL }}
+          ssh_private_key: ${{ secrets.AUR_SSH_PRIVATE_KEY }}
+          commit_message: Update to ${{ github.event.release.tag_name }}
