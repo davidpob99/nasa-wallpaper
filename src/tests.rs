@@ -337,6 +337,22 @@ fn cli_hides_api_key_from_help() {
     assert!(help.contains("--low"));
 }
 
+#[test]
+fn cli_still_accepts_retired_unsplash() {
+    let matches = cli()
+        .try_get_matches_from(["nasa-wallpaper", "unsplash"])
+        .unwrap();
+    assert_eq!(matches.subcommand_name(), Some("unsplash"));
+}
+
+#[test]
+fn cli_hides_unsplash_from_help() {
+    let help = cli().render_help().to_string();
+    assert!(!help.to_lowercase().contains("unsplash"));
+    assert!(help.contains("apod"));
+    assert!(help.contains("nasa_image"));
+}
+
 // --- get_nasa_image (mock HTTP) ---
 
 /// Searches `server` with only a query set.

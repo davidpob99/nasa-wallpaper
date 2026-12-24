@@ -56,7 +56,8 @@ const LICENSE_TEXT: &str = r#"
 const VERSION: &str = "2.1.3";
 const MSG_DONE: &str = "Done";
 const MSG_CHANGING: &str = "Changing wallpaper...";
-const URL_UNSPLASH: &str = "https://source.unsplash.com/user/nasa";
+/// Error shown by the retired `unsplash` subcommand.
+const MSG_UNSPLASH_RETIRED: &str = "the unsplash command is no longer available because Unsplash has shut down the service it used. Use 'nasa-wallpaper apod' or 'nasa-wallpaper nasa_image' instead.";
 /// APOD Basic JSON endpoint
 const APOD_API_URL: &str = "https://science.nasa.gov/wp-json/wp/v2/apod-basic";
 /// NASA Image and Video Library search endpoint
@@ -536,9 +537,13 @@ fn cli() -> Command {
                         .help("The end year for results. Format: YYYY"),
                 ),
         )
-        .subcommand(Command::new("unsplash").about(
-            "Get a random image from the NASA's account in Unsplash (https://unsplash.com/@nasa)",
-        ))
+        // Retired: Unsplash shut down source.unsplash.com. Kept (hidden) so existing
+        // scripts get a clear error.
+        .subcommand(
+            Command::new("unsplash")
+                .about("No longer available: Unsplash has shut down the service it used")
+                .hide(true),
+        )
         .subcommand(Command::new("license").about("Print the license of this program"))
 }
 
@@ -620,9 +625,8 @@ fn main() {
             println!("{}", MSG_DONE.green());
         }
         Some(("unsplash", _)) => {
-            println!("{}", MSG_CHANGING.yellow());
-            wallpaper::set_from_url(URL_UNSPLASH).unwrap();
-            println!("{}", MSG_DONE.green());
+            eprintln!("{}", format!("Error: {}", MSG_UNSPLASH_RETIRED).red());
+            process::exit(1);
         }
         Some(("nasa_image", sub_matches)) => {
             let q = sub_matches
