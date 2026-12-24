@@ -2,15 +2,21 @@ permissions:
   contents: write
 name: CI
 
-# Trigger aggiornati
 on:
   push:
     branches:
       - main
+      - develop
     tags:
       - 'v*'
       - 'test-release'
   pull_request:
+
+# A new push to a pull request cancels its previous run. Branch and tag runs
+# use a unique group, so they are never cancelled.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 env:
   CRATE_NAME: nasa-wallpaper
@@ -23,13 +29,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Tests run on one native target per OS. The other targets set skip_tests:
+        # they are only built, and only on pushes and tags, not on pull requests.
         platform:
           - os_name: Linux-x86_64
             os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
             bin: nasa-wallpaper
             name: nasa-wallpaper-Linux-x86_64-gnu.tar.gz
-            skip_tests: true
           - os_name: Linux-aarch64
             os: ubuntu-22.04
             target: aarch64-unknown-linux-gnu
@@ -65,7 +72,6 @@ jobs:
             target: x86_64-pc-windows-msvc
             bin: nasa-wallpaper.exe
             name: nasa-wallpaper-Windows-x86_64.zip
-            skip_tests: true
           - os_name: macOS-x86_64
             os: macOS-latest
             target: x86_64-apple-darwin
@@ -77,9 +83,9 @@ jobs:
             target: aarch64-apple-darwin
             bin: nasa-wallpaper
             name: nasa-wallpaper-Darwin-aarch64.tar.gz
-            skip_tests: true
         toolchain:
           - stable
+        exclude: ${{ fromJSON(github.event_name == 'pull_request' && '[{"platform":{"skip_tests":true}}]' || '[]') }}
 
     steps:
       - uses: actions/checkout@v4
