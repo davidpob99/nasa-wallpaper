@@ -94,7 +94,7 @@ Releases are prepared by the maintainers when `develop` is stable:
 2. Update the version in `Cargo.toml`, `Cargo.lock` and the `VERSION` constant in `src/main.rs`.
 3. Open a pull request from `release/<version>` to `main` and merge it.
 4. Tag the merge commit on `main` as `v<version>` (e.g. `v2.1.3`) and push the tag. The CI workflow builds the binaries and attaches them to a draft GitHub release.
-5. Review the draft and publish it.
+5. Wait until every CI build has finished, then review the draft and publish it. This starts the `Publish` workflow, which uploads the new version to [crates.io](https://crates.io/crates/nasa-wallpaper) and the [AUR](https://aur.archlinux.org/packages/nasa-wallpaper/). If one of the uploads fails, use "Re-run failed jobs" in the Actions tab.
 6. Merge the release branch back into `develop`.
 
 Hotfixes follow steps 2 to 6 from their `hotfix/*` branch.
