@@ -12,7 +12,8 @@ You can choose images from:
 
 * [APOD (Astronomical Picture of the Day)](https://science.nasa.gov/apod/)
 * [NASA Image Library](https://images.nasa.gov/)
-* [NASA on Unsplash](https://unsplash.com/@nasa) (currently unavailable: the Unsplash endpoint used by the app no longer responds)
+
+> The `unsplash` command is no longer available because Unsplash has shut down the service it used.
 
 ![Example of a NASA image that can be set as wallpaper](https://images-assets.nasa.gov/image/iss040e008244/iss040e008244~small.jpg)
 
