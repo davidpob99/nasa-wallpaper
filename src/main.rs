@@ -53,7 +53,7 @@ const LICENSE_TEXT: &str = r#"
    limitations under the License.
 "#;
 
-const VERSION: &str = "2.1.3";
+const VERSION: &str = "2.1.4";
 const MSG_DONE: &str = "Done";
 const MSG_CHANGING: &str = "Changing wallpaper...";
 /// Error shown by the retired `unsplash` subcommand.
