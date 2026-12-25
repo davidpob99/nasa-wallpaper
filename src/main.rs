@@ -31,16 +31,16 @@ use chrono_tz::Tz;
 use chrono_tz::US::Eastern;
 use clap::{Arg, Command};
 use colored::*;
-use rand::Rng;
+use rand::RngExt;
 use std::error::Error;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsString;
 use std::fmt;
 use std::process;
 
 const LICENSE_TEXT: &str = r#"
    Copyright 2019-2026 David Población Criado
 
-   Licensed under the Apache License, Version 2.0 (the 'License');
+   Licensed under the Apache License, Version 2.0 (the "License");
    you may not use this file except in compliance with the License.
    You may obtain a copy of the License at
 
@@ -49,14 +49,23 @@ const LICENSE_TEXT: &str = r#"
    Unless required by applicable law or agreed to in writing, software
    distributed under the License is distributed on an "AS IS" BASIS,
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
 "#;
 
-const VERSION: &str = "2.1.3";
+const VERSION: &str = "2.1.4";
 const MSG_DONE: &str = "Done";
 const MSG_CHANGING: &str = "Changing wallpaper...";
-const URL_UNSPLASH: &str = "https://source.unsplash.com/user/nasa";
+/// Error shown by the retired `unsplash` subcommand.
+const MSG_UNSPLASH_RETIRED: &str = "the unsplash command is no longer available because Unsplash has shut down the service it used. Use 'nasa-wallpaper apod' or 'nasa-wallpaper nasa_image' instead.";
 /// APOD Basic JSON endpoint
 const APOD_API_URL: &str = "https://science.nasa.gov/wp-json/wp/v2/apod-basic";
+/// NASA Image and Video Library search endpoint
+const NASA_IMAGE_API_URL: &str = "https://images-api.nasa.gov/search";
+/// Maximum number of results per page returned by the NASA Image Library.
+const NASA_IMAGE_PAGE_SIZE: usize = 100;
+/// Last page the NASA Image Library serves; later ones are rejected.
+const NASA_IMAGE_MAX_PAGE: usize = 100;
 /// Width (in pixels) requested from the image CDN when `--low` is used.
 const LOW_RES_WIDTH: u32 = 1024;
 
@@ -111,7 +120,7 @@ impl fmt::Display for Apod {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Debug, Deserialize)]
 struct NasaImage {
     nasa_id: String,
     title: String,
@@ -275,12 +284,44 @@ fn get_apod(base_url: &str, date: NaiveDate) -> WallpaperResult<Apod> {
     Ok(response.json::<Apod>()?)
 }
 
+/// Returns the last page available for a NASA Image Library search.
+///
+/// Pages are numbered from 1 (page 0 is always empty).
+fn last_nasa_image_page(num_hits: usize) -> usize {
+    num_hits
+        .div_ceil(NASA_IMAGE_PAGE_SIZE)
+        .clamp(1, NASA_IMAGE_MAX_PAGE)
+}
+
+/// Fetches a URL of the NASA Image Library and parses its body as JSON.
+///
+/// # Errors
+/// Returns an error if the request fails, the API answers with a non-2xx
+/// status (the API's reason is included when available) or the body is not JSON.
+fn fetch_nasa_image_json(url: &str) -> WallpaperResult<json::JsonValue> {
+    let response = reqwest::blocking::get(url)?;
+    let status = response.status();
+    let body = response.text()?;
+    if !status.is_success() {
+        // Error bodies look like `{"reason": "Unacceptable value year_start=abc."}`.
+        let reason = json::parse(&body)
+            .ok()
+            .and_then(|err| err["reason"].as_str().map(str::to_owned));
+        let message = match reason {
+            Some(reason) => format!("NASA Image API error ({}): {}", status.as_u16(), reason),
+            None => format!("NASA Image API error ({})", status),
+        };
+        return Err(message.into());
+    }
+    Ok(json::parse(&body)?)
+}
+
 /// Fetches a random image from the NASA Image and Video Library.
 ///
-/// This performs a search against `https://images-api.nasa.gov/search` and then
-/// chooses a random result (potentially from a random page).
+/// This performs a search and then chooses a random result from a random page.
 ///
 /// # Arguments
+/// - `base_url`: URL of the search API (normally [`NASA_IMAGE_API_URL`]).
 /// - `q`: Free text search terms.
 /// - `center`: NASA center which published the media.
 /// - `location`: Terms to search for in “Location” fields.
@@ -293,15 +334,12 @@ fn get_apod(base_url: &str, date: NaiveDate) -> WallpaperResult<Apod> {
 /// # Returns
 /// A [`NasaImage`] struct containing the selected item's metadata and a direct URL.
 ///
-/// # Panics
-/// This function uses `expect`/`unwrap` internally and may panic on network,
-/// parsing, or response-shape errors.
-///
-/// # Exits
-/// If the search yields zero results, this prints a message and terminates the
-/// process with a non-zero exit code.
+/// # Errors
+/// Returns an error if a request fails, the search yields no results or the
+/// response does not have the expected shape.
 #[allow(clippy::too_many_arguments)]
 fn get_nasa_image(
+    base_url: &str,
     q: &str,
     center: &str,
     location: &str,
@@ -310,9 +348,10 @@ fn get_nasa_image(
     title: &str,
     year_start: &str,
     year_end: &str,
-) -> NasaImage {
-    let mut request_url = format!(
-        "https://images-api.nasa.gov/search?media_type=image&q={q}&center={center}&location={location}&nasa_id={nasa_id}&photographer={photographer}&title={title}&year_start={year_start}&year_end={year_end}",
+) -> WallpaperResult<NasaImage> {
+    let request_url = format!(
+        "{base_url}?media_type=image&q={q}&center={center}&location={location}&nasa_id={nasa_id}&photographer={photographer}&title={title}&year_start={year_start}&year_end={year_end}",
+        base_url = base_url,
         q = q,
         center = center,
         location = location,
@@ -323,66 +362,48 @@ fn get_nasa_image(
         year_end = year_end
     );
 
-    let response_text = reqwest::blocking::get(&request_url)
-        .expect("Failed to fetch NASA image")
-        .text()
-        .unwrap();
-    let mut response_json = json::parse(&response_text).unwrap();
-
-    let num_hits = response_json["collection"]["metadata"]["total_hits"]
+    let search = fetch_nasa_image_json(&request_url)?;
+    let num_hits = search["collection"]["metadata"]["total_hits"]
         .as_usize()
-        .unwrap_or(0);
+        .ok_or("Unexpected NASA Image API response: missing total_hits")?;
 
-    print!("Number of results: {}, {}", num_hits, request_url);
+    println!("Number of results: {}, {}", num_hits, request_url);
     if num_hits == 0 {
-        println!("Couldn't find the file you're looking for. Try another tag.");
-        process::exit(0x0100);
+        return Err("Couldn't find the file you're looking for. Try another tag.".into());
     }
 
-    let pages = if (num_hits / 100) - 1 <= 100 {
-        (num_hits / 100) - 1
-    } else {
-        100
-    };
     let mut rng = rand::rng();
-    let index_page = rng.random_range(0..=pages);
-    request_url.push_str(&format!("&page={}", index_page));
+    let page = rng.random_range(1..=last_nasa_image_page(num_hits));
+    let results = fetch_nasa_image_json(&format!("{request_url}&page={page}"))?;
 
-    let response_text = reqwest::blocking::get(&request_url)
-        .expect("Failed to fetch NASA image page")
-        .text()
-        .unwrap();
-    response_json = json::parse(&response_text).unwrap();
-
-    let index = if num_hits < 7 {
-        num_hits - 1
-    } else {
-        rng.random_range(0..100)
-    };
-    let items = &response_json["collection"]["items"];
-    let item = &items[index];
-    let data = &item["data"][0];
-    let url_collection = item["href"].as_str().unwrap();
-
-    let response_collection = json::parse(
-        &reqwest::blocking::get(url_collection)
-            .unwrap()
-            .text()
-            .unwrap(),
-    )
-    .unwrap();
-
-    let mut date = data["date_created"].as_str().unwrap().to_owned();
-    date.truncate(10);
-
-    NasaImage {
-        nasa_id: data["nasa_id"].as_str().unwrap().to_owned(),
-        title: data["title"].as_str().unwrap().to_owned(),
-        center: data["center"].as_str().unwrap().to_owned(),
-        description: data["description"].as_str().unwrap().to_owned(),
-        date,
-        url: response_collection[0].as_str().unwrap().to_owned(),
+    // The page may hold fewer items than the page size.
+    let items = &results["collection"]["items"];
+    if items.is_empty() {
+        return Err(format!("The NASA Image API returned no items for page {page}").into());
     }
+    let item = &items[rng.random_range(0..items.len())];
+    let data = &item["data"][0];
+
+    let collection_url = item["href"]
+        .as_str()
+        .ok_or("Unexpected NASA Image API response: missing href")?;
+    let collection = fetch_nasa_image_json(collection_url)?;
+    let url = collection[0]
+        .as_str()
+        .ok_or("The selected NASA image has no files")?
+        .to_owned();
+
+    // Metadata is only displayed, so a missing field is not an error.
+    let field = |name: &str| data[name].as_str().unwrap_or_default().to_owned();
+
+    Ok(NasaImage {
+        nasa_id: field("nasa_id"),
+        title: field("title"),
+        center: field("center"),
+        description: field("description"),
+        date: field("date_created").chars().take(10).collect(),
+        url,
+    })
 }
 
 /// Sets the system wallpaper to the APOD image.
@@ -516,27 +537,30 @@ fn cli() -> Command {
                         .help("The end year for results. Format: YYYY"),
                 ),
         )
-        .subcommand(Command::new("unsplash").about(
-            "Get a random image from the NASA's account in Unsplash (https://unsplash.com/@nasa)",
-        ))
+        // Retired: Unsplash shut down source.unsplash.com. Kept (hidden) so existing
+        // scripts get a clear error.
+        .subcommand(
+            Command::new("unsplash")
+                .about("No longer available: Unsplash has shut down the service it used")
+                .hide(true),
+        )
         .subcommand(Command::new("license").about("Print the license of this program"))
 }
 
 /// Normalizes arguments for backwards-compatible shorthand flags.
 ///
-/// Converts legacy forms like `nasa-wallpaper -a ...` into
-/// `nasa-wallpaper apod ...` and similarly `-n` to `nasa_image`.
+/// Before v2.1.2 every subcommand could also be written as a flag, e.g.
+/// `nasa-wallpaper -a ...` or `nasa-wallpaper --apod ...` for
+/// `nasa-wallpaper apod ...`. Only the first argument is converted.
 fn normalize_args(mut args: Vec<OsString>) -> Vec<OsString> {
-    // Backwards-compatible shorthand flags:
-    // `nasa-wallpaper -a ...` => `nasa-wallpaper apod ...`
-    // `nasa-wallpaper -n ...` => `nasa-wallpaper nasa_image ...`
-    if args.len() >= 2 {
-        if args[1] == OsStr::new("-a") {
-            args[1] = OsString::from("apod");
-        } else if args[1] == OsStr::new("-n") {
-            args[1] = OsString::from("nasa_image");
-        }
-    }
+    let subcommand = match args.get(1).and_then(|arg| arg.to_str()) {
+        Some("-a" | "--apod") => "apod",
+        Some("-n" | "--nasa_image") => "nasa_image",
+        Some("-u" | "--unsplash") => "unsplash",
+        Some("--license") => "license",
+        _ => return args,
+    };
+    args[1] = OsString::from(subcommand);
     args
 }
 
@@ -600,9 +624,8 @@ fn main() {
             println!("{}", MSG_DONE.green());
         }
         Some(("unsplash", _)) => {
-            println!("{}", MSG_CHANGING.yellow());
-            wallpaper::set_from_url(URL_UNSPLASH).unwrap();
-            println!("{}", MSG_DONE.green());
+            eprintln!("{}", format!("Error: {}", MSG_UNSPLASH_RETIRED).red());
+            process::exit(1);
         }
         Some(("nasa_image", sub_matches)) => {
             let q = sub_matches
@@ -640,7 +663,8 @@ fn main() {
                 .map(|s| s.as_str())
                 .unwrap_or(&est_year_str);
 
-            let nasa_image = get_nasa_image(
+            let nasa_image = match get_nasa_image(
+                NASA_IMAGE_API_URL,
                 q,
                 center,
                 location,
@@ -649,10 +673,19 @@ fn main() {
                 title,
                 year_start,
                 year_end,
-            );
+            ) {
+                Ok(nasa_image) => nasa_image,
+                Err(err) => {
+                    eprintln!("{}", format!("Error: {}", err).red());
+                    process::exit(1);
+                }
+            };
             println!("{}", nasa_image);
             println!("{}", MSG_CHANGING.yellow());
-            wallpaper::set_from_url(&nasa_image.url).unwrap();
+            if let Err(err) = wallpaper::set_from_url(&nasa_image.url) {
+                eprintln!("{}", format!("Error: {}", err).red());
+                process::exit(1);
+            }
             println!("{}", MSG_DONE.green());
         }
         Some(("license", _)) => {

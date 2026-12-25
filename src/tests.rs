@@ -336,3 +336,210 @@ fn cli_hides_api_key_from_help() {
     assert!(help.contains("--date"));
     assert!(help.contains("--low"));
 }
+
+#[test]
+fn cli_still_accepts_retired_unsplash() {
+    let matches = cli()
+        .try_get_matches_from(["nasa-wallpaper", "unsplash"])
+        .unwrap();
+    assert_eq!(matches.subcommand_name(), Some("unsplash"));
+}
+
+#[test]
+fn cli_hides_unsplash_from_help() {
+    let help = cli().render_help().to_string();
+    assert!(!help.to_lowercase().contains("unsplash"));
+    assert!(help.contains("apod"));
+    assert!(help.contains("nasa_image"));
+}
+
+// --- get_nasa_image (mock HTTP) ---
+
+/// Searches `server` with only a query set.
+fn search_nasa_image(server: &mockito::Server) -> WallpaperResult<NasaImage> {
+    let base = format!("{}/search", server.url());
+    get_nasa_image(&base, "q", "", "", "", "", "", "1900", "2026")
+}
+
+/// Mocks a search with `num_hits` results: like the real API, the search without
+/// `page` returns the total and page 0 or pages past the end have no items.
+fn mock_nasa_image_search(server: &mut mockito::Server, num_hits: usize) {
+    let base = server.url();
+    server
+        .mock("GET", "/search")
+        .match_query(mockito::Matcher::Any)
+        .with_body_from_request(move |request| {
+            let page = request
+                .path_and_query()
+                .split_once("&page=")
+                .map_or(1, |(_, page)| page.parse::<usize>().unwrap());
+            let count = match page {
+                0 => 0,
+                page => num_hits.saturating_sub((page - 1) * 100).min(100),
+            };
+            let item = serde_json::json!({
+                "href": format!("{base}/collection.json"),
+                "data": [{
+                    "nasa_id": "ID1",
+                    "title": "Title",
+                    "center": "JPL",
+                    "description": "Description",
+                    "date_created": "2020-01-02T00:00:00Z"
+                }]
+            });
+            serde_json::json!({
+                "collection": {
+                    "metadata": { "total_hits": num_hits },
+                    "items": vec![item; count]
+                }
+            })
+            .to_string()
+            .into()
+        })
+        .expect_at_least(1)
+        .create();
+    server
+        .mock("GET", "/collection.json")
+        .with_body(r#"["http://images-assets.nasa.gov/image/ID1/ID1~orig.jpg"]"#)
+        .create();
+}
+
+#[test]
+fn last_nasa_image_page_covers_all_results() {
+    for (num_hits, expected) in [
+        (1, 1),
+        (56, 1),
+        (100, 1),
+        (101, 2),
+        (123, 2),
+        (380, 4),
+        (10_000, 100),
+        (41_339, 100),
+    ] {
+        assert_eq!(last_nasa_image_page(num_hits), expected, "{num_hits} hits");
+    }
+}
+
+#[test]
+fn get_nasa_image_works_for_any_number_of_results() {
+    for num_hits in [1, 6, 7, 56, 100, 123, 380] {
+        let mut server = mockito::Server::new();
+        mock_nasa_image_search(&mut server, num_hits);
+        // The choice is random, so repeat it to cover different pages and items.
+        for _ in 0..20 {
+            let image =
+                search_nasa_image(&server).unwrap_or_else(|err| panic!("{num_hits} hits: {err}"));
+            assert_eq!(image.nasa_id, "ID1");
+            assert_eq!(image.date, "2020-01-02");
+            assert_eq!(
+                image.url,
+                "http://images-assets.nasa.gov/image/ID1/ID1~orig.jpg"
+            );
+        }
+    }
+}
+
+#[test]
+fn get_nasa_image_fails_without_results() {
+    let mut server = mockito::Server::new();
+    mock_nasa_image_search(&mut server, 0);
+    let err = search_nasa_image(&server).unwrap_err().to_string();
+    assert!(err.starts_with("Couldn't find"), "{err}");
+}
+
+#[test]
+fn get_nasa_image_reports_api_reason() {
+    let mut server = mockito::Server::new();
+    server
+        .mock("GET", "/search")
+        .match_query(mockito::Matcher::Any)
+        .with_status(400)
+        .with_body(r#"{"reason":"Unacceptable value year_start=abc."}"#)
+        .create();
+    assert_eq!(
+        search_nasa_image(&server).unwrap_err().to_string(),
+        "NASA Image API error (400): Unacceptable value year_start=abc."
+    );
+}
+
+#[test]
+fn get_nasa_image_fails_on_unexpected_responses() {
+    for body in ["<html>not json</html>", "{}"] {
+        let mut server = mockito::Server::new();
+        server
+            .mock("GET", "/search")
+            .match_query(mockito::Matcher::Any)
+            .with_body(body)
+            .create();
+        assert!(search_nasa_image(&server).is_err(), "{body}");
+    }
+}
+
+#[test]
+fn get_nasa_image_fails_when_server_is_unreachable() {
+    let result = get_nasa_image(
+        "http://127.0.0.1:1",
+        "q",
+        "",
+        "",
+        "",
+        "",
+        "",
+        "1900",
+        "2026",
+    );
+    assert!(result.is_err());
+}
+
+// --- LICENSE_TEXT ----------------------------------------------------
+
+#[test]
+fn license_text_matches_source_header() {
+    let header = include_str!("main.rs")
+        .strip_prefix("/*")
+        .and_then(|source| source.split_once("*/"))
+        .map(|(header, _)| header)
+        .expect("main.rs starts with the licence header");
+    // Compare by lines so that the checkout's line endings do not matter.
+    assert!(LICENSE_TEXT.lines().eq(header.lines()));
+}
+
+#[test]
+fn normalize_args_converts_legacy_flags() {
+    for (flag, subcommand) in [
+        ("-a", "apod"),
+        ("--apod", "apod"),
+        ("-n", "nasa_image"),
+        ("--nasa_image", "nasa_image"),
+        ("-u", "unsplash"),
+        ("--unsplash", "unsplash"),
+        ("--license", "license"),
+    ] {
+        let args = normalize_args(vec!["nasa-wallpaper".into(), flag.into()]);
+        let matches = cli().try_get_matches_from(args).unwrap();
+        assert_eq!(matches.subcommand_name(), Some(subcommand), "{flag}");
+    }
+}
+
+#[test]
+fn normalize_args_keeps_options_after_legacy_flag() {
+    let args = normalize_args(
+        ["nasa-wallpaper", "--nasa_image", "-q", "--apod"]
+            .iter()
+            .map(OsString::from)
+            .collect(),
+    );
+    assert_eq!(args, ["nasa-wallpaper", "nasa_image", "-q", "--apod"]);
+}
+
+#[test]
+fn normalize_args_leaves_other_arguments_unchanged() {
+    for args in [
+        vec!["nasa-wallpaper"],
+        vec!["nasa-wallpaper", "--version"],
+        vec!["nasa-wallpaper", "apod", "--low"],
+    ] {
+        let input = args.iter().map(OsString::from).collect();
+        assert_eq!(normalize_args(input), args);
+    }
+}
